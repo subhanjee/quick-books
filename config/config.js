@@ -47,6 +47,9 @@ module.exports = {
     clientSecret: cleanEnvVar(process.env.INTUIT_CLIENT_SECRET),
     refreshToken: cleanEnvVar(process.env.INTUIT_REFRESH_TOKEN),
     realmId: cleanEnvVar(process.env.QBO_REALM_ID),
+    
+    // Optional: Explicit redirect URI for production (must match Intuit Developer Portal)
+    oauthRedirectUri: cleanEnvVar(process.env.OAUTH_REDIRECT_URI),
 
     baseUrl: isSandbox
       ? "https://sandbox-quickbooks.api.intuit.com"

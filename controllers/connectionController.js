@@ -3,6 +3,23 @@ const { getAccessToken, exchangeCodeForTokens } = require('../services/authServi
 const config = require('../config/config');
 
 /**
+ * Helper function to build redirect URI consistently
+ * Must match exactly between authorization request and token exchange
+ */
+const buildRedirectUri = (req) => {
+  // If explicit redirect URI is set in environment (for production), use it
+  if (config.qbo.oauthRedirectUri) {
+    return config.qbo.oauthRedirectUri;
+  }
+  
+  // Otherwise, build dynamically from request
+  // Handle reverse proxy/load balancer (X-Forwarded-Proto header)
+  const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
+  const host = req.get('host');
+  return `${protocol}://${host}/api/connect/callback`;
+};
+
+/**
  * Initiate OAuth flow - redirects user to Intuit authorization page
  */
 const authorizeQuickBooks = async (req, res) => {
@@ -18,9 +35,8 @@ const authorizeQuickBooks = async (req, res) => {
     }
 
     // Build redirect URI (must match what's configured in Intuit Developer Portal)
-    const protocol = req.protocol;
-    const host = req.get('host');
-    const redirectUri = `${protocol}://${host}/api/connect/callback`;
+    const redirectUri = buildRedirectUri(req);
+    console.log("Using redirect URI:", redirectUri);
 
     // OAuth scopes for QuickBooks
     const scopes = 'com.intuit.quickbooks.accounting';
@@ -74,12 +90,9 @@ const handleOAuthCallback = async (req, res) => {
       });
     }
 
-    // Build redirect URI (must match authorization request)
-    const protocol = req.protocol;
-    const host = req.get('host');
-    const redirectUri = `https://zap-cruise.casacam.net/api/connect/callback`;
-    // const redirectUri = `${protocol}://${host}/api/connect/callback`;
-    console.log("redirectUri:", redirectUri);
+    // Build redirect URI (must match authorization request EXACTLY)
+    const redirectUri = buildRedirectUri(req);
+    console.log("Using redirect URI for token exchange:", redirectUri);
 
     console.log("Exchanging authorization code for tokens...");
 
