@@ -9,6 +9,7 @@ const config = require('../config/config');
 const buildRedirectUri = (req) => {
   // If explicit redirect URI is set in environment (for production), use it
   if (config.qbo.oauthRedirectUri) {
+    console.log("Using OAUTH_REDIRECT_URI from environment:", config.qbo.oauthRedirectUri);
     return config.qbo.oauthRedirectUri;
   }
   
@@ -16,7 +17,13 @@ const buildRedirectUri = (req) => {
   // Handle reverse proxy/load balancer (X-Forwarded-Proto header)
   const protocol = req.get('x-forwarded-proto') || req.protocol || 'https';
   const host = req.get('host');
-  return `${protocol}://${host}/api/connect/callback`;
+  const dynamicUri = `${protocol}://${host}/api/connect/callback`;
+  console.log("Building redirect URI dynamically:", dynamicUri);
+  console.log("  - Protocol:", protocol);
+  console.log("  - Host:", host);
+  console.log("  - X-Forwarded-Proto:", req.get('x-forwarded-proto') || 'not set');
+  console.log("  - req.protocol:", req.protocol);
+  return dynamicUri;
 };
 
 /**
@@ -36,7 +43,15 @@ const authorizeQuickBooks = async (req, res) => {
 
     // Build redirect URI (must match what's configured in Intuit Developer Portal)
     const redirectUri = buildRedirectUri(req);
-    console.log("Using redirect URI:", redirectUri);
+    console.log("=== OAuth Authorization Request ===");
+    console.log("Redirect URI being used:", redirectUri);
+    console.log("IMPORTANT: This MUST match exactly what's configured in Intuit Developer Portal!");
+    
+    if (!config.qbo.oauthRedirectUri) {
+      console.warn("⚠️  WARNING: OAUTH_REDIRECT_URI environment variable not set!");
+      console.warn("   For production, set OAUTH_REDIRECT_URI in your .env file to avoid mismatches.");
+      console.warn("   Expected: https://zap-cruise.casacam.net/api/connect/callback");
+    }
 
     // OAuth scopes for QuickBooks
     const scopes = 'com.intuit.quickbooks.accounting';
@@ -50,7 +65,8 @@ const authorizeQuickBooks = async (req, res) => {
       `access_type=offline&` +
       `state=quickbooks_connection`;
 
-    console.log("Redirecting to Intuit OAuth:", authUrl.replace(config.qbo.clientId, '***'));
+    console.log("Full authorization URL (client ID hidden):", authUrl.replace(config.qbo.clientId, '***'));
+    console.log("===================================");
 
     // Redirect to Intuit authorization page
     res.redirect(authUrl);
@@ -92,7 +108,15 @@ const handleOAuthCallback = async (req, res) => {
 
     // Build redirect URI (must match authorization request EXACTLY)
     const redirectUri = buildRedirectUri(req);
-    console.log("Using redirect URI for token exchange:", redirectUri);
+    console.log("=== OAuth Token Exchange ===");
+    console.log("Redirect URI being used:", redirectUri);
+    console.log("Authorization code received:", code ? "Yes" : "No");
+    console.log("Realm ID received:", realmId || "Not provided");
+    
+    if (!config.qbo.oauthRedirectUri) {
+      console.warn("⚠️  WARNING: OAUTH_REDIRECT_URI environment variable not set!");
+      console.warn("   The redirect URI used here MUST match the one used in the authorization request.");
+    }
 
     console.log("Exchanging authorization code for tokens...");
 
