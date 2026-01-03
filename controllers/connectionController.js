@@ -77,7 +77,8 @@ const handleOAuthCallback = async (req, res) => {
     // Build redirect URI (must match authorization request)
     const protocol = req.protocol;
     const host = req.get('host');
-    const redirectUri = `${protocol}://${host}/api/connect/callback`;
+    const redirectUri = `https://zap-cruise.casacam.net/api/connect/callback`;
+    // const redirectUri = `${protocol}://${host}/api/connect/callback`;
     console.log("redirectUri:", redirectUri);
 
     console.log("Exchanging authorization code for tokens...");
