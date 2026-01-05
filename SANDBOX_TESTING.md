@@ -170,3 +170,4 @@ To switch environments:
 4. **Verify redirect URIs** match what's configured in Intuit Developer Portal
 5. **Check server logs** for detailed error messages
 
+
