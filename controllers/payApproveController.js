@@ -57,7 +57,7 @@ const config = require('../config/config');
  */
 const handlePayApprove = async (req, res) => {
   try {
-    const { invoiceData, autoCreateBillPayment = true } = req.body;
+    const { invoiceData, autoCreateBillPayment = true, autoCreateBill = false } = req.body;
 
     // Validate input
     if (!invoiceData || !invoiceData.details || !invoiceData.details.customFields) {
@@ -86,7 +86,7 @@ const handlePayApprove = async (req, res) => {
     // ========================================================================
     // STEP 1: FIND OR CREATE BILL IN QUICKBOOKS
     // ========================================================================
-    console.log("Step 1: Finding Bill in QuickBooks (will create if not found)...");
+    console.log(`Step 1: Finding Bill in QuickBooks (autoCreateBill: ${autoCreateBill ? 'enabled' : 'disabled'})...`);
     
     const billQuery = `SELECT * FROM Bill WHERE DocNumber = '${invoiceNumber.replace(/'/g, "''")}'`;
     const billResponse = await qboService.queryQBO(billQuery);
@@ -111,9 +111,24 @@ const handlePayApprove = async (req, res) => {
       }
     }
 
-    // If Bill not found, create it automatically
+    // If Bill not found, create it automatically (only if autoCreateBill is true)
     if (!bill) {
-      console.log("Bill not found. Creating new Bill...");
+      if (!autoCreateBill) {
+        // Bill not found and autoCreateBill is false - return error
+        return res.status(404).json({
+          status: "BILL_NOT_FOUND",
+          message: "Bill not found in QuickBooks. Cannot process payment without bill.",
+          invoiceNumber: invoiceNumber,
+          instructions: [
+            "1. Create the bill in QuickBooks first",
+            "2. Or set autoCreateBill: true in the request to automatically create the bill",
+            "3. Then try again"
+          ],
+          uiMessage: "⚠ Bill not found. Please create the bill in QuickBooks first, or enable auto-create."
+        });
+      }
+      
+      console.log("Bill not found. Creating new Bill (autoCreateBill: true)...");
       
       try {
         const accountName = customFields.account_name;
@@ -225,6 +240,29 @@ const handlePayApprove = async (req, res) => {
       // Search criteria based on invoice details
       const searchAmount = invoiceAmount;
       const searchDate = invoiceDate;
+      
+      console.log("=== TRANSACTION SEARCH DEBUG ===");
+      console.log("Search Amount:", searchAmount);
+      console.log("Search Date:", searchDate);
+      console.log("Amount Tolerance: ±$1");
+      console.log("Date Tolerance: ±7 days");
+      
+      // Debug: Count transactions by type
+      let totalTransactions = 0;
+      for (const batchResponse of bankBatchResponses) {
+        const queryResponse = batchResponse.QueryResponse;
+        let count = 0;
+        if (queryResponse?.Deposit) count = Array.isArray(queryResponse.Deposit) ? queryResponse.Deposit.length : (queryResponse.Deposit ? 1 : 0);
+        else if (queryResponse?.Check) count = Array.isArray(queryResponse.Check) ? queryResponse.Check.length : (queryResponse.Check ? 1 : 0);
+        else if (queryResponse?.Expense) count = Array.isArray(queryResponse.Expense) ? queryResponse.Expense.length : (queryResponse.Expense ? 1 : 0);
+        else if (queryResponse?.Purchase) count = Array.isArray(queryResponse.Purchase) ? queryResponse.Purchase.length : (queryResponse.Purchase ? 1 : 0);
+        else if (queryResponse?.CreditCardCharge) count = Array.isArray(queryResponse.CreditCardCharge) ? queryResponse.CreditCardCharge.length : (queryResponse.CreditCardCharge ? 1 : 0);
+        totalTransactions += count;
+        if (count > 0) {
+          console.log(`  ${batchResponse.bId}: ${count} transactions`);
+        }
+      }
+      console.log(`Total transactions to search: ${totalTransactions}`);
 
       // Search through all bank transaction types
       // Revolut transactions appear in QuickBooks as bank transactions that need categorization
@@ -249,18 +287,36 @@ const handlePayApprove = async (req, res) => {
         if (transactions && Array.isArray(transactions)) {
           // Search for matching transaction
           for (const txn of transactions) {
-            const txnAmount = txn.TotalAmt || txn.Amount || 0;
+            const txnAmount = parseFloat(txn.TotalAmt || txn.Amount || 0);
             const amountDiff = Math.abs(txnAmount - searchAmount);
+            
+            // Debug: Log transactions with amounts close to search amount (within $100 for debugging)
+            if (amountDiff <= 100) {
+              console.log(`  Checking ${batchResponse.bId}: Amount=${txnAmount}, Date=${txn.TxnDate}, ID=${txn.Id}, Diff=$${amountDiff.toFixed(2)}`);
+            }
             
             // Match by amount (within $1 tolerance)
             if (amountDiff <= 1) {
+              console.log(`  ✓ Amount match found! Amount=${txnAmount}, Date=${txn.TxnDate}, ID=${txn.Id}`);
+              
               // Match by date (within 7 days tolerance)
               let dateMatches = true;
               if (searchDate) {
-                const txnDate = new Date(txn.TxnDate);
-                const searchDateObj = new Date(searchDate);
-                const dateDiff = Math.abs(txnDate - searchDateObj) / (1000 * 60 * 60 * 24); // days
-                dateMatches = dateDiff <= 7;
+                try {
+                  const txnDate = new Date(txn.TxnDate);
+                  const searchDateObj = new Date(searchDate);
+                  const dateDiff = Math.abs(txnDate - searchDateObj) / (1000 * 60 * 60 * 24); // days
+                  dateMatches = dateDiff <= 7;
+                  
+                  if (!dateMatches) {
+                    console.log(`    ✗ Date mismatch: TxnDate=${txn.TxnDate}, SearchDate=${searchDate}, Diff=${dateDiff.toFixed(1)} days (max 7)`);
+                  } else {
+                    console.log(`    ✓ Date match: Diff=${dateDiff.toFixed(1)} days`);
+                  }
+                } catch (dateError) {
+                  console.error(`    ✗ Date parsing error:`, dateError.message);
+                  dateMatches = false;
+                }
               }
               
               if (dateMatches) {
@@ -329,6 +385,14 @@ const handlePayApprove = async (req, res) => {
     // ========================================================================
     // STEP 3: HANDLE MATCH RESULTS
     // ========================================================================
+    
+    console.log("=== SEARCH COMPLETE ===");
+    if (matchedTransaction) {
+      console.log("✓ Match found!");
+    } else {
+      console.log("✗ No match found after searching all transactions");
+    }
+    console.log("========================");
     
     if (!matchedTransaction) {
       // No matching payment found in QuickBooks bank transactions
