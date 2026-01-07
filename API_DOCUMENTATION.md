@@ -639,11 +639,32 @@ This endpoint is designed for client website integration where:
       }
     }
   },
-  "autoCreateBillPayment": true  // Default: true - creates Bill Payment if match found
+  "autoCreateBill": true,  // Default: true - creates Bill if not found
+  "autoCreateBillPayment": true,  // Default: true - creates Bill Payment if match found
+  "categories": {  // Optional: Automatic categorization like Dext
+    "bankTransaction": {
+      "accountId": "67",  // Optional: provide accountId OR accountName (or both)
+      "accountName": "Office Supplies"  // Optional: case-insensitive matching
+    },
+    "bill": {
+      "accountId": "80",  // Optional: provide accountId OR accountName (or both)
+      "accountName": "Office Expenses"  // Optional: case-insensitive matching
+    }
+  }
 }
 ```
 
 **Note:** The system automatically searches through all QuickBooks bank transactions (including Revolut account transactions) to find matching payments. You don't need to provide `revolutTransaction` in the request.
+
+**Automatic Categorization (Like Dext):**
+- If `categories` are provided, the system will automatically categorize:
+  1. **Bank Transaction**: Updates the expense account on the transaction line items
+  2. **Bill**: Updates the expense account on the Bill line items
+- This works exactly like Dext's automatic categorization feature
+- Categories are optional - if not provided, transactions will be matched and paid but not categorized
+- **You can provide EITHER `accountId` OR `accountName` (or both)** - `accountName` matching is case-insensitive
+- Use `GET /api/categorize/accounts` endpoint to get list of available expense accounts
+- **Example with just accountName**: `{ "accountName": "Office Supplies" }` - no accountId needed!
 
 **Response - Success (Payment Found & Paid):**
 ```json
@@ -668,6 +689,30 @@ This endpoint is designed for client website integration where:
     "txnDate": "2025-01-15",
     "totalAmount": 1000
   },
+  "categorization": {  // Present if categories were provided
+    "bankTransaction": {
+      "status": "SUCCESS",
+      "category": {
+        "accountId": "67",
+        "accountName": "Office Supplies",
+        "accountType": "Expense"
+      }
+    },
+    "bill": {
+      "status": "SUCCESS",
+      "category": {
+        "accountId": "80",
+        "accountName": "Office Expenses",
+        "accountType": "Expense"
+      }
+    }
+  },
+  "workflow": {
+    "billCreated": true,
+    "paymentMatched": true,
+    "billPaymentCreated": true,
+    "categorizationPerformed": true
+  },
   "uiMessage": "✓ Invoice paid successfully! Bill has been reconciled with Revolut payment."
 }
 ```
@@ -676,20 +721,41 @@ This endpoint is designed for client website integration where:
 ```json
 {
   "status": "PAYMENT_NOT_FOUND",
-  "message": "Revolut payment not found in QuickBooks bank transactions",
+  "message": "No matching payment found in QuickBooks bank transactions",
+  "explanation": {
+    "whatThisMeans": "The system searched QuickBooks for a bank transaction matching your invoice, but couldn't find one. This usually means:",
+    "reasons": [
+      "The payment hasn't been imported from your bank to QuickBooks yet",
+      "The payment amount doesn't match (tolerance: ±$1)",
+      "The payment date is outside the search window (tolerance: ±7 days)",
+      "The transaction exists but in a different account or format"
+    ],
+    "howItWorks": "Like Dext, this system automatically searches QuickBooks bank transactions (imported from bank feeds) to find matching payments. Once found, it can automatically categorize them."
+  },
   "bill": {
     "id": "123",
     "docNumber": "INV-001",
     "balance": 1000,
     "status": "UNPAID"
   },
-  "uiMessage": "⚠ Payment not found in QuickBooks. Please ensure the Revolut transaction has been imported to QuickBooks.",
+  "searchCriteria": {
+    "amount": 1000,
+    "date": "2025-01-15",
+    "amountTolerance": "±$1",
+    "dateTolerance": "±7 days",
+    "searchedTransactionTypes": ["Deposit", "Check", "Expense", "Purchase", "CreditCardCharge"]
+  },
+  "uiMessage": "⚠ Payment not found in QuickBooks. The bank transaction may not have been imported yet.",
   "instructions": [
-    "1. Check if the payment has been made from Revolut account",
-    "2. Ensure the Revolut transaction has been imported to QuickBooks",
-    "3. Wait a few minutes and try again if payment was just made",
-    "4. Verify the amount and date match the invoice"
-  ]
+    "1. Verify the payment has been made from your Revolut/bank account",
+    "2. Ensure bank feed is connected and transactions are being imported to QuickBooks",
+    "3. Go to QuickBooks → Banking → Review transactions",
+    "4. Wait a few minutes and try again if payment was just made (bank feeds sync periodically)",
+    "5. Check that the payment amount matches the invoice amount (within $1)",
+    "6. Check that the payment date is within 7 days of the invoice date",
+    "7. Once the transaction appears in QuickBooks, this endpoint will automatically find and categorize it"
+  ],
+  "note": "Bank transaction categorization (like Dext) will work automatically once the transaction is found in QuickBooks. Just provide 'categories' in your request body."
 }
 ```
 
@@ -743,6 +809,9 @@ This endpoint is designed for client website integration where:
 - **Automatic Bill Creation**: If Bill is not found, it will be automatically created (vendor must exist first)
 - **Vendor Required**: Vendor must exist in QuickBooks before Bill can be created
 - **One-Click Payment**: This endpoint handles everything - Bill creation → Payment matching → Bill Payment creation
+- **Automatic Categorization**: Like Dext, you can provide `categories` to automatically categorize both the bank transaction and Bill
+- **Bank Transaction Search**: The system searches all QuickBooks bank transactions (Deposits, Checks, Expenses, Purchases, CreditCardCharges) imported from bank feeds
+- **Payment Not Found**: This means the bank transaction hasn't been imported to QuickBooks yet, or doesn't match the search criteria (amount ±$1, date ±7 days)
 
 **Website Integration Example:**
 ```javascript

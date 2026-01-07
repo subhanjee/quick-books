@@ -432,40 +432,93 @@ const findVendorByDetails = async (accountName, email, phone) => {
     if (response.QueryResponse && response.QueryResponse.Vendor) {
       const vendors = response.QueryResponse.Vendor;
       
-      // Search for matching vendor
+      // Clean the search name
+      const searchName = accountName.toUpperCase().trim();
+      const searchNameNormalized = searchName.replace(/[^A-Z0-9]/g, ''); // Remove special chars for comparison
+      
+      console.log(`Searching for vendor: "${accountName}" (normalized: "${searchNameNormalized}")`);
+      
+      // Score vendors by match quality (higher score = better match)
+      const scoredVendors = [];
+      
       for (const vendor of vendors) {
         const vendorCompanyName = vendor.CompanyName || "";
         const vendorDisplayName = vendor.DisplayName || "";
         const vendorEmail = vendor.PrimaryEmailAddr?.Address || "";
         const vendorPhone = vendor.PrimaryPhone?.FreeFormNumber || "";
         
-        // Clean the names for comparison
-        const searchName = accountName.toUpperCase().trim();
+        // Clean vendor names for comparison
         const vendorName1 = vendorCompanyName.toUpperCase().trim();
         const vendorName2 = vendorDisplayName.toUpperCase().trim();
+        const vendorName1Normalized = vendorName1.replace(/[^A-Z0-9]/g, '');
+        const vendorName2Normalized = vendorName2.replace(/[^A-Z0-9]/g, '');
         
-        // Check if names match (case-insensitive)
-        const nameMatches = vendorName1.includes(searchName) || 
-                           vendorName2.includes(searchName) ||
-                           searchName.includes(vendorName1) ||
-                           searchName.includes(vendorName2);
+        let score = 0;
+        let matchType = 'none';
         
-        // Check if email matches
+        // Exact match (highest priority) - 100 points
+        if (vendorName1 === searchName || vendorName2 === searchName) {
+          score = 100;
+          matchType = 'exact';
+        }
+        // Normalized exact match (remove special chars) - 90 points
+        else if (vendorName1Normalized === searchNameNormalized || vendorName2Normalized === searchNameNormalized) {
+          score = 90;
+          matchType = 'normalized_exact';
+        }
+        // Starts with match - 70 points
+        else if (vendorName1.startsWith(searchName) || vendorName2.startsWith(searchName) ||
+                 searchName.startsWith(vendorName1) || searchName.startsWith(vendorName2)) {
+          score = 70;
+          matchType = 'starts_with';
+        }
+        // Contains match (only if search term is substantial, > 5 chars) - 50 points
+        else if (searchName.length > 5 && (vendorName1.includes(searchName) || vendorName2.includes(searchName))) {
+          score = 50;
+          matchType = 'contains';
+        }
+        // Reverse contains (only if vendor name is substantial) - 30 points
+        else if (vendorName1.length > 5 && (searchName.includes(vendorName1) || searchName.includes(vendorName2))) {
+          score = 30;
+          matchType = 'reverse_contains';
+        }
+        
+        // Bonus points for email match (+20)
         const emailMatches = email && vendorEmail ? 
                            vendorEmail.toLowerCase().includes(email.toLowerCase()) : false;
+        if (emailMatches) {
+          score += 20;
+        }
         
-        // Check if phone matches (remove formatting)
+        // Bonus points for phone match (+20)
         const cleanPhone1 = phone ? phone.replace(/\D/g, '') : '';
         const cleanPhone2 = vendorPhone ? vendorPhone.replace(/\D/g, '') : '';
-        const phoneMatches = cleanPhone1 && cleanPhone2 ? 
-                           cleanPhone2.includes(cleanPhone1) || 
-                           cleanPhone1.includes(cleanPhone2) : false;
-        
-        // If name matches and (email or phone matches)
-        if (nameMatches && (emailMatches || phoneMatches || (!email && !phone))) {
-          console.log(`Vendor found: ID=${vendor.Id}, Name=${vendor.DisplayName}`);
-          return vendor;
+        const phoneMatches = cleanPhone1 && cleanPhone2 && cleanPhone1.length >= 7 ? 
+                           (cleanPhone2.includes(cleanPhone1) || cleanPhone1.includes(cleanPhone2)) : false;
+        if (phoneMatches) {
+          score += 20;
         }
+        
+        // Only consider vendors with a name match (score >= 30)
+        if (score >= 30) {
+          scoredVendors.push({
+            vendor: vendor,
+            score: score,
+            matchType: matchType,
+            vendorName: vendorDisplayName || vendorCompanyName
+          });
+          
+          console.log(`  Potential match: "${vendorDisplayName || vendorCompanyName}" (score: ${score}, type: ${matchType})`);
+        }
+      }
+      
+      // Sort by score (highest first) and return the best match
+      if (scoredVendors.length > 0) {
+        scoredVendors.sort((a, b) => b.score - a.score);
+        const bestMatch = scoredVendors[0];
+        
+        console.log(`✓ Best vendor match: "${bestMatch.vendorName}" (score: ${bestMatch.score}, type: ${bestMatch.matchType})`);
+        return bestMatch.vendor;
       }
     }
     
@@ -624,6 +677,76 @@ const createBillInQBO = async (billData, vendorId) => {
   console.log("QBO Bill JSON to create:", JSON.stringify(qboBill, null, 2));
 
   return postRequest(`${QBO_BASE_URL}/bill?minorversion=65`, qboBill, {
+    Authorization: `Bearer ${token}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json'
+  });
+};
+
+// Create Expense transaction in QBO
+const createExpenseInQBO = async (expenseData, vendorId) => {
+  const token = await getAccessToken();
+
+  console.log("Creating Expense transaction in QBO with vendorId:", vendorId);
+  console.log("Expense data:", expenseData);
+
+  // Build QBO expense object
+  const qboExpense = {
+    VendorRef: {
+      value: vendorId.toString(),
+      name: expenseData.vendorName
+    },
+    AccountRef: {
+      value: expenseData.accountId || "35",  // Default: Checking account
+      name: expenseData.accountName || "Checking"
+    },
+    PaymentType: expenseData.paymentType || "Cash",
+    TxnDate: expenseData.txnDate || new Date().toISOString().split('T')[0],
+    Line: []
+  };
+
+  // Add line items
+  if (expenseData.lineItems && expenseData.lineItems.length > 0) {
+    expenseData.lineItems.forEach((item, index) => {
+      qboExpense.Line.push({
+        DetailType: "AccountBasedExpenseLineDetail",
+        Description: item.description || `Line item ${index + 1}`,
+        Amount: item.amount,
+        AccountBasedExpenseLineDetail: {
+          AccountRef: {
+            value: item.accountId || expenseData.accountId || "35",
+            name: item.accountName || expenseData.accountName || "Checking"
+          }
+        }
+      });
+    });
+  } else {
+    // Fallback single line item
+    qboExpense.Line.push({
+      DetailType: "AccountBasedExpenseLineDetail",
+      Description: expenseData.description || "Expense transaction",
+      Amount: expenseData.totalAmount,
+      AccountBasedExpenseLineDetail: {
+        AccountRef: {
+          value: expenseData.accountId || "35",
+          name: expenseData.accountName || "Checking"
+        }
+      }
+    });
+  }
+
+  // Add optional fields
+  if (expenseData.privateNote) {
+    qboExpense.PrivateNote = expenseData.privateNote;
+  }
+
+  if (expenseData.docNumber) {
+    qboExpense.DocNumber = expenseData.docNumber;
+  }
+
+  console.log("QBO Expense JSON to create:", JSON.stringify(qboExpense, null, 2));
+
+  return postRequest(`${QBO_BASE_URL}/expense?minorversion=65`, qboExpense, {
     Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
     Accept: 'application/json'
@@ -970,7 +1093,8 @@ const getCompanyInfo = async () => {
       calculateDueDate, 
       parseLineItemsFromRawText, 
       createPaymentInQBO, 
-      createBillInQBO, 
+      createBillInQBO,
+      createExpenseInQBO, 
       queryQBO, 
       findBillByDocNumberAndVendor, 
       findVendorByDetails,
